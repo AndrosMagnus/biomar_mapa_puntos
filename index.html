@@ -1,0 +1,387 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Guides</title>
+<meta name="viewport" content="initial-scale=1,maximum-scale=1,user-scalable=no">
+<link href="https://api.mapbox.com/mapbox-gl-js/v3.15.0/mapbox-gl.css" rel="stylesheet">
+<script src="https://api.mapbox.com/mapbox-gl-js/v3.15.0/mapbox-gl.js"></script>
+<style>
+body { margin: 0; padding: 0; }
+#map { position: absolute; top: 0; bottom: 0; width: 100%; }
+
+/* Layer panel styles */
+#layer-panel {
+  position: absolute;
+  left: 10px;
+  top: 10px;
+  z-index: 10;
+  background: rgba(255,255,255,0.95);
+  border-radius: 6px;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.15);
+  width: 280px;
+  max-height: 80vh;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  font-family: Arial, sans-serif;
+  font-size: 13px;
+}
+#layer-panel.collapsed { width: 44px; } /* slightly larger so button looks good */
+#layer-panel .header {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  padding: 8px;
+  border-bottom: 1px solid #eee;
+}
+#layer-panel .title { font-weight:600; margin-right:8px; }
+#layer-panel .controls { display:flex; gap:6px; }
+#layer-panel .controls button {
+  background:#0078d4; color:#fff; border:none; padding:6px 8px; border-radius:4px; cursor:pointer;
+  font-size:12px;
+}
+#layer-panel .controls button.secondary { background:#f1f1f1; color:#333; }
+#layer-panel .controls button:disabled { opacity:0.45; cursor:default; filter:grayscale(20%); }
+#layer-panel .controls button.active { box-shadow: inset 0 -2px 0 rgba(0,0,0,0.12); }
+#layer-panel .body { padding:8px; overflow:auto; }
+.layer-row { display:flex; align-items:center; gap:8px; padding:6px 4px; border-bottom:1px solid #fafafa; }
+.layer-row label { flex:1; cursor:pointer; }
+
+/* Toggle button (styled to match the provided blue square with white arrow) */
+.toggle-btn {
+  width:36px;
+  height:36px;
+  border-radius:6px;
+  border:none;
+  background:#2f80ed;
+  color:#fff;
+  cursor:pointer;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  padding:0;
+  box-shadow: 0 1px 0 rgba(0,0,0,0.08);
+}
+.toggle-btn:focus { outline: 2px solid rgba(0,0,0,0.12); }
+
+.toggle-btn .arrow {
+  display:inline-block;
+  width:0;
+  height:0;
+  border-top:7px solid transparent;
+  border-bottom:7px solid transparent;
+  border-left:11px solid #fff; /* right-pointing triangle */
+  transition: transform .12s ease;
+}
+.toggle-btn.expanded .arrow {
+  transform: rotate(180deg);
+}
+
+#layer-panel.collapsed .header .title,
+#layer-panel.collapsed .header .controls,
+#layer-panel.collapsed .body { display:none; }
+
+#layer-panel.collapsed { padding-left:6px; padding-right:6px; }
+</style>
+</head>
+<body>
+<div id="layer-panel" aria-hidden="false">
+  <div class="header">
+    <div style="display:flex;align-items:center">
+      <div class="title">Layers</div>
+      <div style="color:#666;font-size:12px">show / hide</div>
+    </div>
+    <div style="display:flex;gap:6px;align-items:center">
+      <div class="controls">
+        <button id="select-all" title="Select all">All</button>
+        <button id="deselect-all" class="secondary" title="Deselect all">None</button>
+      </div>
+      <button id="collapse" class="toggle-btn" title="Collapse" aria-expanded="true">
+        <span class="arrow"></span>
+      </button>
+    </div>
+  </div>
+  <div class="body" id="layer-list" role="list">
+    <!-- layer rows injected here -->
+  </div>
+</div>
+
+<div id="map"></div>
+<script>
+    mapboxgl.accessToken = 'pk.eyJ1IjoiYW5kcmVzcGFyZWphIiwiYSI6ImNtOXZ1MGxjdzA0NmcybHB6dThzdzF1NXQifQ.W-m4yOFvdeplRm7VUTOkAQ';
+    const map = new mapboxgl.Map({
+        container: 'map',
+        style: 'mapbox://styles/andrespareja/cmgfimvlv00j501qw7axdf8mn',
+        projection: 'globe',
+        zoom: 6.39,
+        center: [-78.311086, -1.556880]
+    });
+
+    map.addControl(new mapboxgl.NavigationControl());
+    map.scrollZoom.enable();
+
+    // Use 'load' (fires once when style and sources are ready) instead of 'style.load'
+    map.on('load', () => {
+        map.setFog({}); // Set the default atmosphere style
+
+        // Popup reused for clicks
+        const popup = new mapboxgl.Popup({ offset: 12, closeButton: true, closeOnClick: true });
+
+        // Build layer list UI based on style layers
+        const layerListEl = document.getElementById('layer-list');
+        const selectAllBtn = document.getElementById('select-all');
+        const deselectAllBtn = document.getElementById('deselect-all');
+
+        let managedLayerIds = [];
+        let originalVisibility = {};
+
+        function captureOriginalVisibility() {
+          originalVisibility = {};
+          const s = map.getStyle();
+          if (!s || !s.layers) return;
+          s.layers.forEach(l => {
+            if (!l || !l.id) return;
+            const v = map.getLayoutProperty(l.id, 'visibility');
+            originalVisibility[l.id] = (v === 'none') ? 'none' : 'visible';
+          });
+        }
+
+        captureOriginalVisibility();
+
+        function isLayerVisible(layerId) {
+          const v = map.getLayoutProperty(layerId, 'visibility');
+          if (v === undefined) {
+            return (originalVisibility[layerId] !== 'none');
+          }
+          return v !== 'none';
+        }
+
+        function setLayerVisibility(layerId, visible) {
+          const visibility = visible ? 'visible' : 'none';
+          if (!layerId) return;
+          if (map.getLayer(layerId)) {
+            map.setLayoutProperty(layerId, 'visibility', visibility);
+          }
+        }
+
+        function updateSelectButtons() {
+          const cbs = [...layerListEl.querySelectorAll('input[type=checkbox]')];
+          const total = cbs.length;
+          if (total === 0) {
+            selectAllBtn.disabled = true;
+            deselectAllBtn.disabled = true;
+            selectAllBtn.classList.remove('active');
+            deselectAllBtn.classList.remove('active');
+            return;
+          }
+          const checked = cbs.filter(cb => cb.checked).length;
+          selectAllBtn.disabled = checked === total;
+          deselectAllBtn.disabled = checked === 0;
+          selectAllBtn.classList.toggle('active', checked === total);
+          deselectAllBtn.classList.toggle('active', checked === 0);
+        }
+
+        function rebuildLayerList() {
+          layerListEl.innerHTML = '';
+          const style = map.getStyle();
+          if (!style || !style.layers) {
+            managedLayerIds = [];
+            updateSelectButtons();
+            return;
+          }
+
+          captureOriginalVisibility();
+
+          const visibleLayerTypes = ['symbol','circle','fill','line','heatmap','fill-extrusion','raster','hillshade'];
+          const layers = style.layers.filter(l => l.id && visibleLayerTypes.includes(l.type));
+
+          managedLayerIds = layers.map(l => l.id);
+
+          layers.forEach(layer => {
+            const row = document.createElement('div');
+            row.className = 'layer-row';
+            const id = layer.id;
+            const type = layer.type;
+
+            const checkbox = document.createElement('input');
+            checkbox.type = 'checkbox';
+
+            const currentVisibility = map.getLayoutProperty(id, 'visibility');
+            checkbox.checked = (currentVisibility === undefined) ? (originalVisibility[id] !== 'none') : (currentVisibility !== 'none');
+
+            checkbox.id = 'chk_'+id.replace(/[^a-z0-9\-_]/gi,'_');
+            checkbox.dataset.layerId = id;
+
+            checkbox.addEventListener('change', () => {
+              setLayerVisibility(id, checkbox.checked);
+              updateSelectButtons();
+            });
+
+            const label = document.createElement('label');
+            label.htmlFor = checkbox.id;
+            label.innerText = id + ' (' + type + ')';
+
+            row.appendChild(checkbox);
+            row.appendChild(label);
+
+            layerListEl.appendChild(row);
+          });
+
+          if (!layers.length) {
+            const p = document.createElement('div');
+            p.style.color = '#666';
+            p.style.padding = '6px';
+            p.innerText = 'No visible/selectable layers found in the style.';
+            layerListEl.appendChild(p);
+          }
+
+          updateSelectButtons();
+        }
+
+        // initial build
+        rebuildLayerList();
+
+        // Rebuild when style changes
+        map.on('styledata', () => {
+          captureOriginalVisibility();
+          rebuildLayerList();
+          // ensure layers render after style change
+          map.resize();
+        });
+
+        selectAllBtn.addEventListener('click', () => {
+          const cbs = [...layerListEl.querySelectorAll('input[type=checkbox]')];
+          cbs.forEach(cb => {
+            cb.checked = true;
+            const id = cb.dataset.layerId;
+            if (managedLayerIds.indexOf(id) !== -1) setLayerVisibility(id, true);
+          });
+          updateSelectButtons();
+        });
+        deselectAllBtn.addEventListener('click', () => {
+          const cbs = [...layerListEl.querySelectorAll('input[type=checkbox]')];
+          cbs.forEach(cb => {
+            cb.checked = false;
+            const id = cb.dataset.layerId;
+            if (managedLayerIds.indexOf(id) !== -1) setLayerVisibility(id, false);
+          });
+          updateSelectButtons();
+        });
+
+        // Collapse / expand control
+        const panel = document.getElementById('layer-panel');
+        const collapseBtn = document.getElementById('collapse');
+
+        function setCollapsed(collapsed) {
+          if (collapsed) panel.classList.add('collapsed');
+          else panel.classList.remove('collapsed');
+          collapseBtn.classList.toggle('expanded', !collapsed);
+          collapseBtn.title = collapsed ? 'Open panel' : 'Collapse panel';
+          collapseBtn.setAttribute('aria-expanded', (!collapsed).toString());
+          panel.setAttribute('aria-hidden', collapsed ? 'true' : 'false');
+        }
+
+        setCollapsed(panel.classList.contains('collapsed'));
+
+        collapseBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          setCollapsed(!panel.classList.contains('collapsed'));
+        });
+
+        panel.addEventListener('click', (e) => {
+          if (!panel.classList.contains('collapsed')) return;
+          if (collapseBtn.contains(e.target)) return;
+          setCollapsed(false);
+          e.stopPropagation();
+        });
+
+        collapseBtn.addEventListener('keydown', (e) => {
+          if (e.key === ' ' || e.key === 'Enter') {
+            e.preventDefault();
+            setCollapsed(!panel.classList.contains('collapsed'));
+          }
+        });
+
+        // pointer cursor for points
+        map.on('mousemove', (e) => {
+            const features = map.queryRenderedFeatures(e.point);
+            const isPoint = features.some(f => f.geometry && f.geometry.type === 'Point');
+            map.getCanvas().style.cursor = isPoint ? 'pointer' : '';
+        });
+
+        // click popup
+        map.on('click', (e) => {
+            const features = map.queryRenderedFeatures(e.point).filter(f => f.geometry && f.geometry.type === 'Point');
+            if (!features.length) return;
+
+            const feature = features[0];
+            const coords = feature.geometry.coordinates.slice();
+            const props = feature.properties || {};
+
+            while (Math.abs(e.lngLat.lng - coords[0]) > 180) {
+                coords[0] += e.lngLat.lng > coords[0] ? 360 : -360;
+            }
+
+            const lat = coords[1];
+            const lon = coords[0];
+
+            let html = '<div style="font-family:Arial, sans-serif; font-size:13px">';
+            if (props.name) html += `<strong>${props.name}</strong><br/>`;
+            for (const key in props) {
+                if (key === 'name') continue;
+                html += `<b>${key}:</b> ${props[key]}<br/>`;
+            }
+
+            const gmUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(lat)},${encodeURIComponent(lon)}`;
+            html += `<div style="margin-top:8px"><a href="${gmUrl}" target="_blank" rel="noopener noreferrer">Open in Google Maps</a></div>`;
+            html += '</div>';
+
+            popup.setLngLat(coords).setHTML(html).addTo(map);
+        });
+
+    // DEBUG + FIX for disappearing point(s)
+    (function ensurePointLayerVisible(layerId, sourceId) {
+      if (!map.getStyle || !map.getStyle().layers) return;
+      const styleLayer = map.getStyle().layers.find(l => l.id === layerId);
+      console.log('DEBUG layer config for', layerId, styleLayer);
+
+      // Log source config if available
+      const style = map.getStyle();
+      if (style && style.sources && style.sources[sourceId]) {
+        console.log('DEBUG source config for', sourceId, style.sources[sourceId]);
+      }
+
+      // If layer exists, force visibility across zooms and a fixed radius
+      if (map.getLayer(layerId)) {
+        try {
+          // allow layer at all zooms
+          if (typeof map.setLayerZoomRange === 'function') {
+            map.setLayerZoomRange(layerId, 0, 24);
+          }
+          // set a fixed visible radius (overrides zoom stops)
+          map.setPaintProperty(layerId, 'circle-radius', 6);
+          // ensure visible
+          map.setLayoutProperty(layerId, 'visibility', 'visible');
+          // bring to top so it isn't covered by other layers
+          try { map.moveLayer(layerId); } catch (e) { /* ignore if cannot move */ }
+          console.log('DEBUG: enforced visibility for', layerId);
+        } catch (err) {
+          console.warn('DEBUG: error enforcing layer visibility', err);
+        }
+      } else {
+        console.warn('DEBUG: layer not found:', layerId);
+      }
+
+      // helper to check features at coordinate on zoomend
+      map.on('zoomend', () => {
+        // queryRenderedFeatures at map center (or you can use specific point coords)
+        const found = map.queryRenderedFeatures().filter(f => f.source === sourceId || (f.layer && f.layer.id === layerId));
+        console.log('DEBUG rendered features count for', layerId, found.length);
+      });
+    })('points-layer', 'points'); // <-- replace with your actual layerId and sourceId
+    });
+</script>
+
+</body>
+</html>
